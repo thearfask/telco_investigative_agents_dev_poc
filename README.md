@@ -1,129 +1,103 @@
-# Telco local investigation experiment
+# Telecom AI Incident Investigation
 
-Derived from the synthetic fixtures and investigation algorithms in
-thearfask/telco_investigative_agents_dev_poc at commit 339db9a. This is a
-standalone CLI experiment, with all investigator code in app.py.
+A local proof of concept for telecom network operations center (NOC) triage. Given a sample outage ticket, the workflow uses alarms, topology, recent changes, and link telemetry to build an evidence-backed handoff for an engineer. The handoff identifies a likely fault when the evidence supports one, estimates affected services, and recommends what to check next.
 
-## Setup
+The idea is to reduce the manual work of collecting and correlating evidence across tools. The demo uses synthetic network data and leaves restoration decisions to the engineer.
 
-From this directory, with uv installed:
+## What the lab includes
 
-    uv python install 3.12
-    uv sync --locked
-    uv run --locked app.py --mode baseline
+- **Incident queue** with seven demo tickets. Each tile shows the reported issue and displays the suggested next step after an investigation.
+- **Investigation detail page** with the report, supporting evidence, and a plain-language walkthrough of each handoff.
+- **Technical trace** with node inputs and outputs, structured model responses, and tool calls.
+- **Shared memory** with LangGraph checkpoints under a thread ID. Earlier investigations can be reopened within the same Streamlit session.
+- **Two execution modes.** Run a deterministic baseline without an API key, or use the OpenAI-backed agents to select and interpret evidence.
 
-uv creates a fresh project-local .venv. There is no need to activate it or find
-the original project's environment. Run these commands from the extracted folder.
+## Run locally
 
-For model-backed execution, copy .env.example to .env beside app.py and
-fill in OPENAI_API_KEY in that file. Then run:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run these commands from a terminal:
 
-    uv run --locked app.py --mode compare --case known
-    uv run --locked app.py --mode compare --case all
+```bash
+git clone https://github.com/thearfask/telco_investigative_agents_dev_poc.git
+cd telco_investigative_agents_dev_poc
+uv python install 3.12
+uv sync --locked
+uv run --locked streamlit run dashboard.py
+```
 
-The script executes locally. Model calls use the existing repo's OpenAI
-ChatOpenAI integration and default gpt-5.4-nano model. It sends compact synthetic
-ticket and evidence payloads to OpenAI and may incur API charges. The baseline
-makes zero API calls. The app loads .env for model-backed runs, and the key is excluded from logs.
+Open the local URL printed by Streamlit. Choose an incident, click **Details**, select **Deterministic baseline**, and click **Run investigation**. The app launches its local MCP subprocess automatically. **Known outage** is a good first run. Look for `L-006`, the affected services, and `PATH-C` as a candidate for engineer review.
 
-## Read a result
+To try **Live agents**, create a file named `.env` in the repository root:
 
-Each run writes one JSON file under runs/ with fields for the candidate link,
-confidence, impact, route recommendation, cited evidence, tool calls, checks,
-stop reason, elapsed time and reported model token usage. Null token totals mean
-at least one attempted call lacked usage metadata. Failed evaluations and
-degraded model runs produce a nonzero exit code after writing their reports.
-A normal no_snapshot status is expected for the unrelated ticket.
+```dotenv
+OPENAI_API_KEY=your_api_key_here
+```
 
-The baseline checks recent changes and telemetry for the top-ranked link.
-The transport specialist proposes a lead. The telemetry specialist can inspect
-up to two links. The moderator chooses a next check and writes the handoff.
-Run with --case all to include both competing-link scenarios and the unrelated
-ticket. The baseline intentionally checks only one link, so it misses some
-checks on the competing-link cases.
+The default model is `gpt-5.4-nano`. Live mode sends synthetic ticket and evidence summaries to OpenAI and requires API access for that model. API usage may incur charges. The repository ignores `.env`.
 
-This is one synthetic topology and its controlled variants. The unrelated case
-checks the explicit no-snapshot path. The current alarm counts approximate
-observed disruption in the fixture, and modeled customer counts can overlap.
-A route recommendation is for engineer review. The experiment does not measure
-incident resolution time or production accuracy.
+## How an investigation works
 
-For a rough API cost estimate, multiply reported input and output tokens by
-your model's respective per-million-token prices and divide by one million.
-Provider billing can handle cached and reasoning tokens differently. Compare
-equal scenarios and inspect individual tool choices before drawing conclusions.
+```mermaid
+flowchart TD
+    A["Scope the ticket"] -->|"Evidence available"| B["Transport specialist"]
+    A -->|"No snapshot"| X["Request the incident snapshot"]
+    B -->|"Lead link and recent changes"| C["Telemetry specialist"]
+    C -->|"Get scoped link measurements"| M["Local MCP telemetry tool"]
+    M -->|"Measurements and coverage"| C
+    C --> D["Verify fault and calculate impact"]
+    D --> E["Moderator writes engineer handoff"]
+```
 
-## LangGraph investigation
+| Stage | Responsibility |
+| --- | --- |
+| **Scope** | Resolve the selected ticket to its fixture and rank candidate links using alarms and topology. End early when there is no evidence snapshot. |
+| **Transport specialist** | Nominate a lead link and collect recent changes at its endpoints. A change is a clue to investigate. |
+| **Telemetry specialist** | Check the nominated link through MCP. In agent mode, it can choose a second candidate based on the first result. It distinguishes missing samples for one link from an empty incident window. |
+| **Deterministic verification** | Apply corroboration rules to alarms and telemetry. Calculate modeled service impact and rank restoration candidates when a unique probable fault is supported. |
+| **Moderator** | Turn the verified evidence into a short conclusion, cite evidence IDs, and select an allowed next check. The structured diagnosis remains controlled by verification. |
 
-The graph runs scope, transport, telemetry, deterministic verification, and
-moderator nodes. The scope node can end the run immediately if the ticket has no
-snapshot. Transport passes a lead link and change evidence. Telemetry tests that
-lead and may check one other candidate. Verification owns the structured
-diagnosis, impact, and allowed next checks. The moderator writes the cited brief.
+LangGraph passes a typed investigation state between stages. Handoff records accumulate through a list reducer, and the in-memory checkpointer tracks progress by thread. Pydantic validates model decisions and MCP responses. Streamlit groups events into a readable walkthrough and preserves the exact payloads for inspection.
 
-The shared state is InvestigationState. Nodes return updates. The handoffs list
-uses Annotated with operator.add to append each stage record. An in-memory
-checkpointer uses a fresh thread ID per invocation. Checkpoints are scoped to
-that invocation in this CLI. The JSON report persists independently. The model
-client and DataFrames are execution inputs and are outside checkpointed state.
+## Why MCP?
 
-## From fixtures to larger sources
+Telemetry is a natural tool boundary because specialists need measurements for a specific incident and link. The investigation workflow decides **what to check**, and the server owns **how to retrieve the measurements**. That gives the agent a stable input and response contract that can be reused if the evidence backend later moves from CSVs to a database or telemetry service.
 
-Start with an incident ID, event window, affected service or site IDs, and
-inventory identifiers. Use those to query normalized alarm, topology and
-telemetry views. Group recurring alarms and return a compact list of suspected
-links with evidence references. Fetch telemetry and changes per candidate.
-Keep raw events in the source for drill-down. If scope is missing, ask for it.
-Record the data window and snapshot version so the evidence can be reproduced.
+[`telemetry_mcp.py`](telemetry_mcp.py) contains a local FastMCP server and client. The client starts a subprocess using the same Python environment and connects over standard input/output. The read-only tool, `get_link_telemetry(incident_id, link_id)`, validates the inputs and returns a sample count, recent measurements, latest link status, and coverage. Both execution modes use it, so you can inspect a real MCP call without making a model request. Alarm, topology, and change lookups use local Python functions.
 
-The CSVs include one labeled incident, inventory and topology, alarms, telemetry,
-changes, service paths, and candidate routes. Additional useful fixtures are
-independent tickets with their own timestamps and affected entities, a small
-runbook, and per-ticket evidence snapshots. The checked-in answer fixture is read
-only by the evaluator.
+## Demo scenarios
 
-## Streamlit learning lab
+| Ticket | What to look for |
+| --- | --- |
+| **001 · Known outage** | Direct alarms and link-down samples corroborate `L-006`. The report includes modeled impact and a restoration candidate. |
+| **002 · Missing telemetry** | The report marks the diagnosis unresolved and asks for link-state and optical evidence. |
+| **003 · Conflicting evidence** | The first suspect, `L-027`, shows up in its latest sample. A follow-up can find `L-006` down and change the leading hypothesis. |
+| **004 · Multiple links down** | Measurements can corroborate two links down while leaving the originating fault unresolved. |
+| **005 · No snapshot** | The workflow asks for the incident evidence and exits before model or telemetry calls. |
+| **006 · Traffic loss after maintenance** | A recent routing change and healthy optics make change review useful. The ticket is synthetic and inspired by a [public Cloudflare postmortem](https://blog.cloudflare.com/cloudflare-outage-on-june-21-2022/). |
+| **007 · Recovered uplink** | Earlier down samples and a newer up sample support monitoring for recurrence before considering a reroute. |
 
-    uv sync --locked
-    uv run --locked streamlit run dashboard.py
+## Run and evaluate from the CLI
 
-Choose one of the five tickets. Use Live agents with your .env API key or
-Deterministic baseline to inspect the graph without model calls. Event Timeline
-shows node inputs and outputs, tool requests and evidence, and structured model
-requests and responses. The Shared memory tab reads actual LangGraph
-checkpoints. Start another investigation and use Session investigations to
-reopen the prior thread. The checkpointer is session-local and in memory. It
-survives widget reruns within the session and is lost when that session ends.
+```bash
+uv run --locked app.py --mode baseline --case known
+uv run --locked app.py --mode agent --case conflicting-evidence
+uv run --locked app.py --mode compare --case all
+```
 
-Read dashboard.py for the controls and stream loop, then app.py for
-InvestigationState, build_investigation_graph, transport_agent, telemetry_agent,
-and review_evidence. The list reducer appends handoff records while node updates
-pass the latest investigation state. Tool and model events describe observable
-actions and returned data.
+The CLI saves JSON reports in `runs/` with evidence, tool calls, evaluation checks, latency, and model token usage when available. The deterministic baseline checks at most one link, so it can intentionally miss checks on the competing-link scenarios. Failed checks or degraded runs produce a nonzero exit code. Compare the trace and handoff alongside the checks to see which evidence changed the outcome.
 
-This graph uses synchronous streaming because its stages depend on one another.
-Async I/O becomes useful when tool endpoints are async or independent calls can
-overlap. For example, a known link's scoped change records and telemetry could
-be fetched concurrently if neither lookup needs the other's result.
+The seven tickets use variants of one synthetic topology. They demonstrate workflow behavior and do not measure production diagnosis accuracy or operator time savings. Restoration options are candidates for human review. Streamlit history is session-local, while CLI reports are written to disk.
 
-## Incident queue and local MCP
+## Repository map
 
-Start Streamlit with `uv run --locked streamlit run dashboard.py`. Open an
-incident tile with **Details** and run an investigation. Return to the queue
-to see the suggested next step on the tile. Reports are scoped to the current
-Streamlit session. The details page includes the report, evidence walkthrough,
-shared memory, and technical trace.
+| Path | Purpose |
+| --- | --- |
+| [`app.py`](app.py) | LangGraph state, specialists, verification, moderator, and CLI evaluation. |
+| [`dashboard.py`](dashboard.py) | Streamlit incident queue, detail pages, and trace viewer. |
+| [`telemetry_mcp.py`](telemetry_mcp.py) | Local MCP server, client, and telemetry response schema. |
+| [`data/`](data/) | Synthetic alarms, telemetry, changes, topology, services, service paths, and restoration candidates. The ground-truth CSV is used by evaluation. |
+| [`pyproject.toml`](pyproject.toml) and [`uv.lock`](uv.lock) | Python 3.12 project dependencies and locked environment. |
+| [`src/`](src/) | Earlier DuckDB and Plotly prototype kept for reference. Use the root-level entry points for the current lab. |
 
-The original five fixtures are joined by two realistic synthetic tickets:
-a routing-maintenance incident inspired by Cloudflare's June 21, 2022 public
-postmortem, and a recovered uplink. The topology and measurements are synthetic.
-The configuration change is a clue to review, not a confirmed cause.
+## Next direction
 
-`telemetry_mcp.py` exposes a single read-only `get_link_telemetry` tool.
-The investigator starts the server using the same Python environment,
-initializes an MCP client over standard input/output, and uses the structured
-tool result as graph evidence. Each lookup owns its local subprocess and bounded
-timeout. No network listener or external telemetry credentials are needed.
-Change and topology lookups use the existing Python functions. The trace
-labels the tool interface, and the deterministic mode can exercise MCP without
-an OpenAI key.
+A Databricks extension could ingest alarms and telemetry into Delta tables, curate incident-scoped evidence with Spark, and keep the same MCP tool contract for the investigator. This repository demonstrates the local workflow and synthetic evidence layer.
