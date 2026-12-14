@@ -1,18 +1,16 @@
 [project]
-name = "telco-fault-investigator-agentic"
-version = "0.2.0"
-description = "Agentic, topology-aware telecom fault localization, blast-radius analysis, and restoration planning"
-requires-python = ">=3.12"
+name = "telco-local-eval"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
 dependencies = [
-    "duckdb>=1.1.0",
-    "langchain-core>=0.3.0",
-    "langchain-openai>=0.3.0",
-    "langgraph>=0.2.0",
-    "networkx>=3.4",
-    "pandas>=2.2",
-    "plotly>=5.24",
-    "pydantic>=2.9",
-    "streamlit>=1.40"
+    "langchain-openai==1.6.0",
+    "langgraph==1.2.11",
+    "mcp>=1.28,<2",
+    "networkx==3.6.1",
+    "pandas==3.0.5",
+    "pydantic==2.13.5",
+    "python-dotenv>=1.2.4",
+    "streamlit>=1.40",
 ]
 
 [tool.uv]
